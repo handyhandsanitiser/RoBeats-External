@@ -1,0 +1,35 @@
+# MSVC build output
+x64/
+[Dd]ebug/
+[Rr]elease/
+*.obj
+*.pdb
+*.ilk
+*.ipdb
+*.iobj
+*.tlog
+*.recipe
+*.lastbuildstate
+*.log
+*.exp
+*.lib
+*.res
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+
+# Build folders next to each project (UI, tests)
+bin/
+obj/
+
+# Per-user runtime files
+RoBeats.config
+offsets.ini
+offsets.current.ini
+offsets.json
+offsets.version
+
+# Release packaging
+dist/

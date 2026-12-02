@@ -1,93 +1,105 @@
 #include "Instance.h"
-#include <iostream>
 #include <queue>
 
+vector<uintptr_t> Instance::_getChildren() const {
+    vector<uintptr_t> children;
+    if (!addr)
+        return children;
+
+    // Roblox children: instance+0x70 -> vector{ begin, end, capacity },
+    // each entry is a 16-byte shared_ptr (instance pointer first).
+    uintptr_t vectorStart = Read<uintptr_t>(addr + Offsets::InstanceChildrenStart);
+    if (!vectorStart)
+        return children;
+
+    uintptr_t begin = Read<uintptr_t>(vectorStart);
+    uintptr_t end = Read<uintptr_t>(vectorStart + Offsets::InstanceChildrenEnd);
+    if (!begin || end <= begin)
+        return children;
+
+    size_t stride = Offsets::InstanceChildrenStride ? Offsets::InstanceChildrenStride : 16;
+    size_t count = (end - begin) / stride;
+    if (count == 0 || count > 20000)
+        count = count > 20000 ? 20000 : 0;
+
+    vector<unsigned char> buffer(count * stride);
+    if (count && ReadRaw(begin, buffer.data(), buffer.size())) {
+        children.reserve(count);
+        for (size_t i = 0; i < count; i++) {
+            uintptr_t child = *reinterpret_cast<uintptr_t*>(&buffer[i * stride]);
+            if (child)
+                children.push_back(child);
+        }
+    }
+
+    return children;
+}
+
 Instance Instance::GetParent() const {
-	return { Read<uintptr_t>(addr + 0x30) };
+    return { Read<uintptr_t>(addr + Offsets::InstanceParent) };
 }
 
 string Instance::GetName() const {
-	return ReadString(Read<uintptr_t>(addr + 0x24));
+    uintptr_t container = Read<uintptr_t>(addr + Offsets::InstanceNameContainer);
+    if (!container)
+        return "";
+    return ReadString(container + Offsets::InstanceName);
 }
 
 string Instance::GetClass() const {
-	uintptr_t desc = Read<uintptr_t>(addr + 0xC);
-	return ReadString(Read<uintptr_t>(desc + 0x4));
-}
-
-vector<uintptr_t> Instance::_getChildren() const {
-	vector<uintptr_t> children;
-	uintptr_t childrenStart = Read<uintptr_t>(addr + 0x28);
-	uintptr_t childrenEnd = Read<uintptr_t>(childrenStart + 4);
-
-	for (uintptr_t i = Read<uintptr_t>(childrenStart); i < childrenEnd; i += 8) {
-		children.push_back(Read<uintptr_t>(i));
-	}
-
-	return children;
+    uintptr_t descriptor = Read<uintptr_t>(addr + Offsets::InstanceClassDescriptor);
+    if (!descriptor)
+        return "";
+    uintptr_t nameString = Read<uintptr_t>(descriptor + Offsets::InstanceClassName);
+    return ReadString(nameString);
 }
 
 vector<Instance> Instance::GetDescendants() const {
-	vector<Instance> descendants;
-	vector<uintptr_t> children = _getChildren();
-	std::queue<uintptr_t> traverse;
+    vector<Instance> descendants;
+    std::queue<uintptr_t> traverse;
 
-	for (uintptr_t c : children) {
-		traverse.push(c);
-	}
+    for (uintptr_t child : _getChildren())
+        traverse.push(child);
 
-	while (!traverse.empty()) {
-		Instance inst{ traverse.front() };
-		descendants.push_back(inst);
-		traverse.pop();
-		vector<uintptr_t> _children = inst._getChildren();
+    while (!traverse.empty()) {
+        Instance inst{ traverse.front() };
+        traverse.pop();
+        descendants.push_back(inst);
 
-		for (uintptr_t c : _children) {
-			traverse.push(c);
-		}
+        for (uintptr_t child : inst._getChildren())
+            traverse.push(child);
+    }
 
-		_children.clear();
-	}
-
-	return descendants;
+    return descendants;
 }
 
 Instance Instance::FindFirstChild(string name, bool recursive) const {
-	vector<uintptr_t> ptrs = _getChildren();
+    for (uintptr_t child : _getChildren()) {
+        Instance inst(child);
 
-	for (uintptr_t ptr : ptrs) {
-		Instance inst(ptr);
+        if (inst.GetName() == name)
+            return inst;
 
-		if (inst.GetName() == name) {
-			return inst;
-		}
+        if (recursive) {
+            Instance found = inst.FindFirstChild(name, true);
+            if (found.GetAddress() > 0)
+                return found;
+        }
+    }
 
-		if (recursive) {
-			Instance found = inst.FindFirstChild(name, true);
-
-			if (found.GetAddress() > 0) {
-				return found;
-			}
-		}
-	}
-
-	return { 0 };
+    return { 0 };
 }
 
 Instance Instance::FindFirstChildOfClass(string className) const {
-	vector<uintptr_t> ptrs = _getChildren();
+    for (uintptr_t child : _getChildren()) {
+        Instance inst(child);
+        if (inst.GetClass() == className)
+            return inst;
+    }
 
-	for (uintptr_t ptr : ptrs) {
-		Instance inst(ptr);
-
-		if (inst.GetClass() == className) {
-			return inst;
-		}
-	}
-
-	return { 0 };
+    return { 0 };
 }
 
 uintptr_t Instance::GetAddress() const {
-	return addr;
+    return addr;
 }

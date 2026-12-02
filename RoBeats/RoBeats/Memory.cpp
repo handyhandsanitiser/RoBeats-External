@@ -1,186 +1,129 @@
-// Roblox memory module by Viper (https://github.com/ViperTools)
-
 #include "Memory.h"
-#include <Psapi.h>
-#include <iostream>
-#include <sstream>
-using std::string;
-using std::wstring;
+#include <vector>
 
-HMODULE ntdll = GetModuleHandle(L"ntdll.dll");
-tNtReadVirtualMemory NtReadVirtualMemory = (tNtReadVirtualMemory)GetProcAddress(ntdll, "NtReadVirtualMemory");
-
-DWORD procId;
 HANDLE hProc = 0;
-uintptr_t baseAddress;
-int maxStringSize = 1000;
+HWND hwnd = 0;
+DWORD procId = 0;
+uintptr_t baseAddress = 0;
 
 // Process
 
-HWND hwnd;
-BOOL CALLBACK EnumWindowsCallback(HWND _hwnd, LPARAM lParam) {
-	DWORD procId;
-	GetWindowThreadProcessId(_hwnd, &procId);
-	if (procId == lParam) {
-		hwnd = _hwnd;
-		return FALSE;
-	}
-	return TRUE;
+struct WindowSearch {
+    DWORD pid;
+    HWND best;
+    long long bestArea;
+};
+
+static BOOL CALLBACK EnumWindowsCallback(HWND candidate, LPARAM param) {
+    WindowSearch* search = reinterpret_cast<WindowSearch*>(param);
+
+    DWORD windowPid = 0;
+    GetWindowThreadProcessId(candidate, &windowPid);
+    if (windowPid != search->pid || !IsWindowVisible(candidate))
+        return TRUE;
+
+    RECT rect{};
+    if (!GetClientRect(candidate, &rect))
+        return TRUE;
+
+    // Roblox keeps splash and hidden windows around; take the largest visible one.
+    long long area = static_cast<long long>(rect.right - rect.left) * (rect.bottom - rect.top);
+    if (area > search->bestArea) {
+        search->bestArea = area;
+        search->best = candidate;
+    }
+
+    return TRUE;
 }
 
-DWORD GetProcessId(wstring name) {
-	DWORD aProcesses[1024], cbNeeded, cProcesses;
-	if (!EnumProcesses(aProcesses, sizeof(aProcesses), &cbNeeded))
-		return 0;
-	cProcesses = cbNeeded / sizeof(DWORD);
+DWORD GetProcessId(const wchar_t* name) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return 0;
 
-	for (int i = 0; i < cProcesses; i++) {
-		if (aProcesses[i] != 0) {
-			HANDLE hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, aProcesses[i]);
-			if (hProc) {
-				TCHAR szProcessName[MAX_PATH] = TEXT("<unknown>");
-				HMODULE hMod;
-				DWORD cbNeeded;
-				if (EnumProcessModules(hProc, &hMod, sizeof(hMod), &cbNeeded))
-				{
-					GetModuleBaseName(hProc, hMod, szProcessName, sizeof(szProcessName) / sizeof(TCHAR));
-				}
-				wstring str = wstring(szProcessName);
-				CloseHandle(hProc);
-				if (str == name) {
-					return aProcesses[i];
-				}
-			}
-		}
-	}
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    DWORD found = 0;
 
-	return 0;
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            if (_wcsicmp(entry.szExeFile, name) == 0) {
+                found = entry.th32ProcessID;
+                break;
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+
+    CloseHandle(snapshot);
+    return found;
 }
 
-void OpenRoblox() {
-	procId = GetProcessId(L"RobloxPlayerBeta.exe");
-	hProc = OpenProcess(PROCESS_ALL_ACCESS, 0, procId);
-	EnumWindows(EnumWindowsCallback, procId);
-	baseAddress = GetBaseAddress(hProc);
+uintptr_t GetBaseAddress(HANDLE process) {
+    if (!process)
+        return 0;
+
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, procId);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return 0;
+
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    uintptr_t base = 0;
+
+    if (Module32FirstW(snapshot, &entry)) {
+        do {
+            if (_wcsicmp(entry.szModule, L"RobloxPlayerBeta.exe") == 0) {
+                base = reinterpret_cast<uintptr_t>(entry.modBaseAddr);
+                break;
+            }
+        } while (Module32NextW(snapshot, &entry));
+    }
+
+    CloseHandle(snapshot);
+    return base;
 }
 
-uintptr_t GetBaseAddress(const HANDLE hProc) {
-	if (!hProc)
-		return 0;
+bool OpenRoblox() {
+    procId = GetProcessId(L"RobloxPlayerBeta.exe");
+    if (!procId)
+        return false;
 
-	HMODULE lphModule[1024];
-	DWORD lpcbNeeded;
+    hProc = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, procId);
+    if (!hProc)
+        return false; // Almost always "not running as administrator"
 
-	if (!EnumProcessModules(hProc, lphModule, sizeof(lphModule), &lpcbNeeded))
-		return 0;
+    WindowSearch search{ procId, 0, 0 };
+    EnumWindows(EnumWindowsCallback, reinterpret_cast<LPARAM>(&search));
+    hwnd = search.best;
 
-	return (DWORD)lphModule[0];
+    baseAddress = GetBaseAddress(hProc);
+    return baseAddress != 0;
 }
 
-// Read / Write
+// Reading
 
-string ReadString(uintptr_t addr) {
-	int len = Read<int>(addr + 0x10);
-	if (len >= 16) {
-		return ReadString(Read<uintptr_t>(addr), len);
-	}
-	return ReadString(addr, len);
+bool ReadRaw(uintptr_t addr, void* buf, size_t size) {
+    if (!hProc || !addr || !buf || !size)
+        return false;
+
+    SIZE_T read = 0;
+    return ReadProcessMemory(hProc, reinterpret_cast<LPCVOID>(addr), buf, size, &read) && read == size;
 }
 
-string ReadString(uintptr_t addr, int len) {
-	char* buf = (char*)malloc(len);
-	for (int i = 0; i < len; i++)
-		memset(buf + i, Read<char>(addr + (i * sizeof(char))), sizeof(char));
-	string s(buf, buf + len);
-	free(buf);
-	return s;
-}
+string ReadString(uintptr_t stringObject) {
+    if (!stringObject)
+        return "";
 
-NTSTATUS Read(const uintptr_t addr, const void* buf, const UINT size) {
-	return NtReadVirtualMemory(hProc, (PVOID)addr, (PVOID)buf, size, 0);
-}
+    int length = Read<int>(stringObject + Offsets::StringLength);
+    if (length <= 0 || length > 512)
+        return "";
 
-// Scanning
+    std::vector<char> buffer(static_cast<size_t>(length) + 1, 0);
+    uintptr_t source = length <= static_cast<int>(Offsets::StringInlineLimit)
+        ? stringObject
+        : Read<uintptr_t>(stringObject);
+    if (!source || !ReadRaw(source, buffer.data(), static_cast<size_t>(length)))
+        return "";
 
-vector<int> kmp_t(const vector<BYTE> vec) {
-	int pos = 1, cnd = 0;
-	vector<int> t = { -1 };
-	t.resize(vec.size());
-	while (pos < vec.size()) {
-		if (vec[pos] == vec[cnd]) {
-			t[pos] = t[cnd];
-		}
-		else {
-			t[pos] = cnd;
-			while (cnd >= 0 && vec[pos] != vec[cnd]) {
-				cnd = t[cnd];
-			}
-		}
-		pos++;
-		cnd++;
-	}
-	return t;
-}
-
-int kmp(const vector<BYTE> region, const vector<BYTE> bytes, const char* mask) {
-	int j = 0, k = 0;
-	vector<int> t = kmp_t(bytes);
-	while (j < region.size()) {
-		if (region[j] == bytes[k] || (mask != nullptr && mask[k] == '?')) {
-			j++;
-			k++;
-			if (k == bytes.size())
-				return j - k;
-		}
-		else {
-			k = t[k];
-			if (k < 0) {
-				j++;
-				k++;
-			}
-		}
-	}
-	return -1;
-}
-
-uintptr_t Scan(const vector<BYTE> bytes, const char* mask, const DWORD pmask) {
-	MEMORY_BASIC_INFORMATION mbi{};
-	uintptr_t address = baseAddress;
-	while (address <= 0x7FFFFFFF && VirtualQueryEx(hProc, (LPVOID)address, &mbi, sizeof(mbi))) {
-		if ((mbi.State == MEM_COMMIT) && (mbi.Protect & pmask) && !(mbi.Protect & PAGE_GUARD)) {
-			vector<BYTE> region(mbi.RegionSize);
-			const uintptr_t begin = (uintptr_t)mbi.BaseAddress, end = begin + mbi.RegionSize;
-			if (NtReadVirtualMemory(hProc, (PVOID)begin, region.data(), mbi.RegionSize, 0) == STATUS_SUCCESS) {
-				int offset = kmp(region, bytes, mask);
-				if (offset > -1) {
-					return begin + offset;
-				}
-			}
-		}
-		address += mbi.RegionSize;
-		mbi = {};
-	}
-	return 0;
-}
-
-uintptr_t ScanSignature(const string sig, int offset) {
-	string mask, byte;
-	std::istringstream iss(sig);
-	vector<BYTE> bytes;
-	while (std::getline(iss, byte, ' ')) {
-		if (byte == "?") {
-			bytes.push_back(0);
-			mask += '?';
-		}
-		else {
-			bytes.push_back(std::stoul(byte, 0, 16));
-			mask += 'x';
-		}
-	}
-	return Scan(bytes, mask.c_str()) + offset;
-}
-
-uintptr_t ScanVFTable(const uintptr_t vft) {
-	BYTE* b = (BYTE*)&vft;
-	return Scan({ b, b + sizeof(vft) / sizeof(BYTE) }, 0, PAGE_READWRITE | PAGE_READONLY);
+    return string(buffer.data(), static_cast<size_t>(length));
 }
