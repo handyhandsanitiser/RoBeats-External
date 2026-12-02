@@ -4,13 +4,9 @@ An updated, undetected fork of [Vi4er's RoBeats External Autoplayer](https://git
 
 ## Demo
 
-[![RoBeats External running](Assets/robeats-external-poster.jpg)](Assets/robeats%20external.mp4)
+https://github.com/user-attachments/assets/7345dfec-4548-4e1b-9937-7b99aa809d4d
 
-Click the picture to watch the clip.
-
-<!-- GitHub only plays video inline when the file was uploaded through its own editor. To get that:
-     edit this file on github.com, drag Assets/robeats external.mp4 into the editor, and GitHub
-     swaps it for a github.com/user-attachments/assets/... URL. Put that URL on its own line here. -->
+Press play on the clip.
 
 ## Use
 
