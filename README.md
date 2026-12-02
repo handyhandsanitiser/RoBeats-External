@@ -10,7 +10,7 @@ Press play on the clip.
 
 ## Use
 
-Grab the zip from [releases](https://github.com/Vi4er/RoBeats-External-Autoplayer/releases), extract
+Grab the zip from [releases](https://github.com/handyhandsanitiser/RoBeats-External/releases), extract
 it and run `RoBeats External.exe`. 
 
 Keep `RoBeats.dll` in the same folder as the exe or it won't load.
