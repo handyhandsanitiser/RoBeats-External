@@ -44,7 +44,7 @@ jobs:
           New-Item -ItemType Directory -Force dist\package | Out-Null
           Copy-Item 'UI\ImGuiUI\bin\x64\Release\RoBeats External.exe' dist\package\
           Copy-Item UI\ImGuiUI\bin\x64\Release\RoBeats.dll dist\package\
-          Copy-Item README.md, CHANGELOG.md, LICENSE dist\package\
+          Copy-Item README.md, LICENSE dist\package\
           Copy-Item Assets dist\package\ -Recurse
           Compress-Archive -Path dist\package\* -DestinationPath dist\RoBeats-External-Autoplayer-win64.zip -Force
           Get-FileHash dist\RoBeats-External-Autoplayer-win64.zip -Algorithm SHA256 |
@@ -70,4 +70,4 @@ jobs:
             dist/RoBeats-External-Autoplayer-win64.zip `
             dist/SHA256SUMS.txt `
             --title "RoBeats External Autoplayer $tag" `
-            --notes-file CHANGELOG.md
+            --generate-notes

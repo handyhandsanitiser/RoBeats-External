@@ -4,7 +4,7 @@
 // Roblox offsets (x64).
 //
 // Every field offset is refreshed at attach time from theo's dump
-// (https://offsets.imtheo.lol/<version>/offsets.json, fetched by
+// (https://getvexor.fyi/<version>/offsets.json, fetched by
 // OffsetUpdater.cpp), so a Roblox update does not require a rebuild.
 //
 // The values below are the last known good table: what is used before the first

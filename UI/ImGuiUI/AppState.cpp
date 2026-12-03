@@ -17,6 +17,7 @@ static_assert(offsetof(UiConfig, TargetHz) == 40, "UiConfig.TargetHz offset");
 static_assert(offsetof(UiConfig, LegitMode) == 44, "UiConfig.LegitMode offset");
 static_assert(offsetof(UiConfig, Greats) == 48, "UiConfig.Greats offset");
 static_assert(offsetof(UiConfig, ForceGreats) == 52, "UiConfig.ForceGreats offset");
+static_assert(offsetof(UiConfig, ExactTiming) == 53, "UiConfig.ExactTiming offset");
 
 namespace {
     // Characters whose Roblox KeyCode name is not just the upper-cased glyph.
@@ -187,6 +188,8 @@ std::string SerializeConfig(const AppState& state) {
     out += std::to_string(state.Greats);
     out += ",\"ForceGreats\":";
     out += state.ForceGreats ? "true" : "false";
+    out += ",\"ExactTiming\":";
+    out += state.ExactTiming ? "true" : "false";
     out += ",\"MixPerfect\":";
     out += std::to_string(state.MixPerfect);
     out += ",\"MixGreat\":";
@@ -216,6 +219,10 @@ bool DeserializeConfig(const std::string& text, AppState& state) {
     }
     if (ReadBool(text, "ForceGreats", flag)) {
         state.ForceGreats = flag;
+        any = true;
+    }
+    if (ReadBool(text, "ExactTiming", flag)) {
+        state.ExactTiming = flag;
         any = true;
     }
 
@@ -299,6 +306,7 @@ void BuildExternalConfig(const AppState& state,
     out.LegitMode = state.LegitMode;
     out.Greats = state.Greats;
     out.ForceGreats = state.ForceGreats;
+    out.ExactTiming = state.ExactTiming;
 
     for (size_t i = 0; i < storage.size(); i++) {
         std::snprintf(storage[i].data(), storage[i].size(), "%s",

@@ -9,6 +9,8 @@ using namespace RoBeats;
 Instance RoBeats::game;
 Workspace RoBeats::workspace;
 GuiService RoBeats::guiService;
+int InternalConfig::noteY = InternalConfig::defaultNoteY;
+int InternalConfig::sliderY = InternalConfig::defaultSliderY;
 Bound<float> InternalConfig::distanceBound{ 0.3, 0.7 };
 Bound<int> InternalConfig::delayBound{ 10, 16 }; // milliseconds
 
@@ -223,15 +225,6 @@ namespace RoBeats {
         }
 
         return earlyMin + unitGen(rng) * (earlyMax - earlyMin);
-    }
-
-    // Tail offset for a held note, in milliseconds relative to the tail plane.
-    // Positive = release early, negative = late. Great only always releases
-    // EARLY, inside the doubled Great band -190..-40 ms, so the release can
-    // never run into HeldReleaseEarly (a miss) or the Okay edge.
-    float RandomForceGreatTailOffsetMs() {
-        return InternalConfig::forceGreatTailEarlyMinMs
-             + unitGen(rng) * (InternalConfig::forceGreatTailEarlyMaxMs - InternalConfig::forceGreatTailEarlyMinMs);
     }
 
     // Short tap hold. The long 10-25 ms hold used to lock a lane shut long enough

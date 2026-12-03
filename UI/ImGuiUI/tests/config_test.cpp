@@ -62,6 +62,7 @@ static void TestRoundTrip() {
     state.LegitMode = true;
     state.Greats = 37;
     state.ForceGreats = true;
+    state.ExactTiming = true;
 
     const std::string text = SerializeConfig(state);
     AppState loaded;
@@ -73,6 +74,7 @@ static void TestRoundTrip() {
     Check(loaded.LegitMode == true, "LegitMode round trip");
     Check(loaded.Greats == 37, "Greats round trip");
     Check(loaded.ForceGreats == true, "ForceGreats round trip");
+    Check(loaded.ExactTiming == true, "ExactTiming round trip");
 
     state.MixPerfect = 40;
     state.MixGreat = 35;
@@ -151,6 +153,7 @@ static void TestMarshalling() {
     state.LegitMode = true;
     state.Greats = 20;
     state.ForceGreats = true;
+    state.ExactTiming = true;
 
     std::array<std::array<char, 24>, 4> storage{};
     UiConfig wire{};
@@ -158,6 +161,7 @@ static void TestMarshalling() {
 
     Check(wire.TargetHz == 480 && wire.LegitMode && wire.Greats == 20 && wire.ForceGreats,
           "scalar fields marshalled");
+    Check(wire.ExactTiming, "ExactTiming marshalled");
     for (int i = 0; i < 4; i++) {
         Check(wire.Keys[i] == storage[i].data(), "key pointer aliases its own storage");
         Check(std::strcmp(wire.Keys[i], state.Keys[i].c_str()) == 0, "key text marshalled");
@@ -227,6 +231,11 @@ int main(int argc, char** argv) {
     TestLegacyConfig();
     TestMarshalling();
     TestDllAbi(argc > 1 ? argv[1] : "..\\..\\..\\..\\RoBeats\\RoBeats\\x64\\Release\\RoBeats.dll");
+
+    // Deterministic hold harness: drives the real CanHit / CanRelease against
+    // the shipped lane table and the client's held-note geometry.
+    extern int RunHoldTests();
+    g_failures += RunHoldTests();
 
     std::printf("%s: %d checks, %d failure(s), UiConfig %zu bytes\n",
                 g_failures ? "FAIL" : "PASS", g_checks, g_failures, sizeof(UiConfig));

@@ -28,6 +28,7 @@ static_assert(offsetof(ExternalConfig, TargetHz) == 40, "ExternalConfig.TargetHz
 static_assert(offsetof(ExternalConfig, LegitMode) == 44, "ExternalConfig.LegitMode offset");
 static_assert(offsetof(ExternalConfig, Greats) == 48, "ExternalConfig.Greats offset");
 static_assert(offsetof(ExternalConfig, ForceGreats) == 52, "ExternalConfig.ForceGreats offset");
+static_assert(offsetof(ExternalConfig, ExactTiming) == 53, "ExternalConfig.ExactTiming offset");
 
 HANDLE hPipe = INVALID_HANDLE_VALUE;
 // Atomic: the UI thread reads this through IsAttached() while the loop thread
@@ -42,7 +43,6 @@ static volatile unsigned long long noteCount = 0;
 static volatile unsigned long long watchedCount = 0;
 static volatile unsigned long long legitGreatCount = 0;
 static volatile unsigned long long forceGreatCount = 0;
-static volatile unsigned long long tailReleaseCount = 0;
 static volatile unsigned long long earlyPressCount = 0;
 static volatile unsigned long long latePressCount = 0;
 
@@ -345,15 +345,216 @@ static bool PollPool(vector<Adornment>& watch) {
     return anyRead;
 }
 
+// Height is the one HandleAdornment field the held-note path needs and the tap
+// path never touches, and it is the one field nothing publishes for us (Offsets.h
+// pins 0x194 because theo reports 0). So it is derived from live notes instead:
+// the floats after the CFrame matrix are scored by RoBeats::AddHeightSample until
+// exactly one channel looks like a note scale on taps and a hold length on holds.
+// The probe stops as soon as it wins, gives up after a window, and leaves the
+// pinned value in place if it never sees both kinds of note.
+static constexpr uintptr_t kHeightProbeSize = 0x1e0;      // floats after the CFrame
+// Read in chunks: one big read fails outright if any byte crosses into an
+// uncommitted page, which would silently leave every candidate without samples.
+static constexpr uintptr_t kHeightProbeChunk = 0x60;
+static constexpr unsigned long long kHeightProbeWindowMs = 20000;
+static vector<HeightSamples> heightProbe;
+static bool heightProbeCalibrated = false;
+static uintptr_t heightProbeStart = 0;
+static unsigned long long heightProbeStarted = 0;
+
+static void ProbeHeightOffset(const vector<Adornment>& watch, unsigned long long now) {
+    if (heightProbeCalibrated)
+        return;
+
+    if (!heightProbeStarted)
+        heightProbeStarted = now;
+    if (now - heightProbeStarted > kHeightProbeWindowMs)
+        return; // leave the pinned offset alone; bands.txt reports which one is in use
+
+    if (!heightProbeStart)
+        heightProbeStart = Offsets::AdornmentCFrame + 0x30;
+
+    const int candidates = (int)(kHeightProbeSize / 4);
+    if ((int)heightProbe.size() != candidates)
+        heightProbe.assign(candidates, HeightSamples{});
+
+    for (const Adornment& adorn : watch) {
+        if (!adorn.Visible)
+            continue;
+
+        // Selected without Height on purpose: a tap note needs only its band and
+        // its transparency, and anything else visible that is NOT in the tap band
+        // is a held body, one of its outlines, or a hit effect - all of which carry
+        // a height well above a tap's. Deliberately not tied to sliderY: a band
+        // that is itself in doubt must not be able to block calibration.
+        const bool tap = IsNote(adorn);
+        const bool held = !tap &&
+                          (int)floor(adorn.Position.y * 10) != InternalConfig::noteY &&
+                          adorn.Transparency != 1;
+        if (!tap && !held)
+            continue;
+
+        for (uintptr_t offset = 0; offset < kHeightProbeSize; offset += kHeightProbeChunk) {
+            unsigned char chunk[kHeightProbeChunk];
+            if (!ReadRaw(adorn.GetAddress() + heightProbeStart + offset, chunk, sizeof(chunk)))
+                continue; // only the candidates in this chunk go unsampled
+
+            for (uintptr_t i = 0; i + 4 <= kHeightProbeChunk; i += 4) {
+                const uintptr_t index = (offset + i) / 4;
+                if ((int)index >= candidates)
+                    break;
+                float value = 0;
+                memcpy(&value, chunk + i, sizeof(value));
+                AddHeightSample(heightProbe[(int)index], held, value);
+            }
+        }
+    }
+
+    int winner = -1, matches = 0;
+    for (int i = 0; i < candidates; i++) {
+        if (IsHeightChannel(heightProbe[i])) {
+            winner = i;
+            matches++;
+        }
+    }
+
+    if (matches != 1)
+        return;
+
+    Offsets::AdornmentHeight = heightProbeStart + (uintptr_t)winner * 4;
+    Offsets::UpdateAdornmentBlock();
+    heightProbeCalibrated = true;
+
+    char text[96]{};
+    snprintf(text, sizeof(text), "Height offset calibrated: 0x%llX",
+             (unsigned long long)Offsets::AdornmentHeight);
+    SendEvent(text);
+}
+
+// Bands, read off the live stage instead of pinned (RoBeats::ChooseNoteBand /
+// ChooseHeldBand). Runs once the Height field is calibrated, because Height is
+// what tells a tap body from a held one here. A band that already sees the right
+// adornments is never overridden - the learning pass can only fill in a band that
+// is seeing nothing, which is exactly the stale-constant case.
+static vector<HeightBand> tapBandSamples;
+static vector<HeightBand> heldBandSamples;
+static bool bandsLearned = false;
+static unsigned long long bandsStarted = 0;
+
+static void LearnBands(const vector<Adornment>& watch, unsigned long long now) {
+    if (!heightProbeCalibrated || bandsLearned)
+        return;
+
+    if (!bandsStarted)
+        bandsStarted = now;
+    if (now - bandsStarted > 30000) {
+        // No usable evidence this stage; start over on the next one rather than
+        // writing off the session.
+        bandsStarted = 0;
+        tapBandSamples.clear();
+        heldBandSamples.clear();
+        return;
+    }
+
+    for (const Adornment& adorn : watch) {
+        if (!adorn.Visible)
+            continue;
+
+        const int band = (int)floor(adorn.Position.y * 10);
+        if (adorn.Transparency == 0)
+            tapBandSamples.push_back({ band, adorn.Height });
+        if (adorn.Height > 2.0f && adorn.Transparency < 0.95f)
+            heldBandSamples.push_back({ band, adorn.Height });
+    }
+
+    // Keep the window bounded: this runs until it decides, and a long chart would
+    // otherwise grow the sample lists for the whole song.
+    if (tapBandSamples.size() > 512)
+        tapBandSamples.erase(tapBandSamples.begin(), tapBandSamples.begin() + (tapBandSamples.size() - 512));
+    if (heldBandSamples.size() > 512)
+        heldBandSamples.erase(heldBandSamples.begin(), heldBandSamples.begin() + (heldBandSamples.size() - 512));
+
+    if (tapBandSamples.size() < 20)
+        return; // not enough of a stage seen yet
+
+    char text[96]{};
+
+    if (CountBand(tapBandSamples, InternalConfig::noteY) < 4) {
+        int learned = 0;
+        if (ChooseNoteBand(tapBandSamples, 8, learned) && learned != InternalConfig::noteY) {
+            snprintf(text, sizeof(text), "noteY learned: %d -> %d", InternalConfig::noteY, learned);
+            SendEvent(text);
+            InternalConfig::noteY = learned;
+        }
+    }
+
+    if (CountBand(heldBandSamples, InternalConfig::sliderY) < 2) {
+        int learned = 0;
+        if (ChooseHeldBand(heldBandSamples, 3, learned) && learned != InternalConfig::sliderY) {
+            snprintf(text, sizeof(text), "sliderY learned: %d -> %d", InternalConfig::sliderY, learned);
+            SendEvent(text);
+            InternalConfig::sliderY = learned;
+        }
+    }
+
+    bandsLearned = true;
+}
+
+// Diagnostic, written next to the DLL while attached: every world Y band the
+// reader can see, with the height and transparency range in it and whether the
+// reader treats it as a tap note or a held body. The note/held bands are
+// empirical (see InternalConfig), so when a client update moves the notes this
+// file says where they went without another round of guessing.
+static void WriteBandReport(const vector<Adornment>& watch) {
+    const std::string directory = ModuleDirectory();
+    if (directory.empty())
+        return;
+
+    const std::string path = directory + "\\bands.txt";
+    FILE* file = nullptr;
+    if (fopen_s(&file, path.c_str(), "w") != 0 || !file)
+        return;
+
+    const vector<BandBucket> buckets = SummariseBands(watch);
+    fprintf(file, "RoBeats band report - noteY=%d sliderY=%d\n",
+            InternalConfig::noteY, InternalConfig::sliderY);
+    fprintf(file, "bands %s; tap samples=%u, held samples=%u\n",
+            bandsLearned ? "learned" : "shipped",
+            (unsigned)tapBandSamples.size(), (unsigned)heldBandSamples.size());
+    fprintf(file, "HandleAdornment height=0x%llX (%s)\n",
+            (unsigned long long)Offsets::AdornmentHeight,
+            heightProbeCalibrated ? "calibrated from live notes" : "pinned, not calibrated");
+    fprintf(file, "watched=%llu notes=%llu presses=%llu\n\n",
+            watchedCount, noteCount, pressCount);
+    fprintf(file, "%6s %6s %8s %8s %6s %6s  %s\n",
+            "band", "count", "minH", "maxH", "minT", "maxT", "read as");
+
+    for (const BandBucket& bucket : buckets) {
+        const char* used = bucket.band == InternalConfig::noteY ? "note"
+                         : bucket.band == InternalConfig::sliderY ? "held body"
+                         : "- ";
+        fprintf(file, "%6d %6u %8.3f %8.3f %6.3f %6.3f  %s\n",
+                bucket.band, bucket.count, bucket.minHeight, bucket.maxHeight,
+                bucket.minTransparency, bucket.maxTransparency, used);
+    }
+
+    fclose(file);
+}
+
 void MainLoop() {
     vector<Adornment> watch;
-    bool inGame = false, focused = true;
+    bool inGame = false;
 
     ScanAdornments(watch);
 
     SendEvent("Attached");
 
     unsigned long long nextKeyGrab = 0, nextPoolPoll = 0, nextDeepScan = 0, nextWorldCheck = 0;
+    unsigned long long nextBandReport = 0, nextHeightProbe = 0;
+    // When the camera stopped being script-controlled, 0 = it still is.
+    unsigned long long notScriptableSince = 0;
+    // Lanes whose keyup was issued while the window could not receive it.
+    unsigned staleKeys = 0;
 
     while (IsWindow(hwnd) && running) {
         iterationCount++;
@@ -369,6 +570,21 @@ void MainLoop() {
             watchedCount = watch.size();
             // Back off to a workspace walk per second until a stage exists
             nextPoolPoll = now + (pools.empty() ? 1000 : 100);
+        }
+
+        // Derive the Height field while the stage has both kinds of note on it,
+        // then read the bands off the same stage.
+        if (inGame && now >= nextHeightProbe) {
+            ProbeHeightOffset(watch, now);
+            LearnBands(watch, now);
+            nextHeightProbe = now + (heightProbeCalibrated ? 1000 : 8);
+        }
+
+        // Cheap read-only diagnostic; runs while unfocused too, so the bands are
+        // already on disk if the bot plays differently with the window away.
+        if (now >= nextBandReport) {
+            WriteBandReport(watch);
+            nextBandReport = now + 2000;
         }
 
         // A pool folder that was rebuilt for the same DataModel (new stage) is
@@ -393,16 +609,31 @@ void MainLoop() {
             nextWorldCheck = now + 1000;
         }
 
-        if (GetForegroundWindow() != hwnd || guiService.IsMenuOpen()) {
-            if (focused) {
-                focused = false;
-                Reset();
+        const bool windowFocused = GetForegroundWindow() == hwnd && !guiService.IsMenuOpen();
+
+        // A release sent while the window is in the background never reaches the
+        // game, so the key it left down is released again once the window is back.
+        for (int lane = 0; lane < 4; lane++) {
+            if (!(staleKeys & (1u << lane)) || !windowFocused)
+                continue;
+
+            RbxInput::Release(keys[lane]);
+            staleKeys &= ~(1u << lane);
+        }
+
+        for (int i = 0; i < 4; i++) {
+            if (releaseAt[i] && now >= releaseAt[i]) {
+                RbxInput::Release(keys[i]);
+                staleKeys = DeferRelease(staleKeys, windowFocused, i);
+                releaseAt[i] = 0;
             }
+        }
+
+        // A lost window must not lift a held key: the game scores a release inside
+        // the body as HeldReleaseEarly and the note never reaches its tail, so a
+        // transient focus loss keeps the hold and only stops the scanning.
+        if (!windowFocused)
             continue;
-        }
-        else {
-            focused = true;
-        }
 
         bool isCameraScriptable = workspace.CurrentCamera.IsScriptable();
 
@@ -422,6 +653,7 @@ void MainLoop() {
 
                 if (haveKeys) {
                     inGame = true;
+                    notScriptableSince = 0;
                     UpdateLanePositions();
                     // New chart: the judgement split describes this run only.
                     perfectCount = 0;
@@ -434,17 +666,18 @@ void MainLoop() {
             if (!inGame)
                 continue;
         }
-        else if (inGame && !isCameraScriptable) {
+        else if (inGame && StageEnded(isCameraScriptable, now, notScriptableSince)) {
+            // Only a camera that stays out of script control ends the stage; a one
+            // frame blip is not worth the hold it would cost.
             inGame = false;
+            notScriptableSince = 0;
+            // A chart without held notes must not burn the session's probe window.
+            heightProbeStarted = 0;
+            bandsStarted = 0;
+            tapBandSamples.clear();
+            heldBandSamples.clear();
             Reset();
             continue;
-        }
-
-        for (int i = 0; i < 4; i++) {
-            if (releaseAt[i] && now >= releaseAt[i]) {
-                RbxInput::Release(keys[i]);
-                releaseAt[i] = 0;
-            }
         }
 
         for (Adornment& inst : watch) {
@@ -455,7 +688,7 @@ void MainLoop() {
             if (!inst.Visible || (!inst.CFrameChanged && !PreciseTiming()))
                 continue;
 
-            Lane lane = GetNearestLane(inst.Position);
+            Lane lane = ResolveLane(inst);
 
             // Legit timing needs to know how fast this note approaches, and the
             // game only steps positions in bursts. Sample between changes (at
@@ -482,24 +715,30 @@ void MainLoop() {
 
             // One judgement roll per note, straight from the mix sliders. A note
             // rolled as Miss is never pressed, so the game scores it as one.
+            // Exact timing rolls nothing at all: every note is aimed at 0 ms and
+            // every tail at its plane, so two runs of the same chart score alike.
             if (PreciseTiming() && !inst.LegitDecided && (IsNote(inst) || IsSlider(inst))) {
                 inst.LegitDecided = true;
-                const int slot = config.ForceGreats
-                    ? 1
-                    : RollJudgement(mixPerfect, mixGreat, mixOkay, mixMiss);
-                inst.JudgeSlot = slot;
-                inst.WillMiss = slot == 3;
-                inst.LegitGreat = slot == 1;
-                inst.LegitOffsetMs = RandomJudgementOffsetMs(slot);
-                inst.LegitOffsetIsLate = inst.LegitOffsetMs < 0.0f;
-                if (inst.LegitGreat)
-                    legitGreatCount++;
 
-                // Held notes are judged a second time when the key comes up, on
-                // the doubled tail window. Give that release its own target so it
-                // lands in the Great band too, instead of brushing the tail plane.
-                if (config.ForceGreats && IsSlider(inst))
-                    inst.TailOffsetMs = RandomForceGreatTailOffsetMs();
+                if (config.ExactTiming) {
+                    inst.JudgeSlot = 0;
+                    inst.WillMiss = false;
+                    inst.LegitGreat = false;
+                    inst.LegitOffsetMs = 0.0f;
+                    inst.LegitOffsetIsLate = false;
+                }
+                else {
+                    const int slot = config.ForceGreats
+                        ? 1
+                        : RollJudgement(mixPerfect, mixGreat, mixOkay, mixMiss);
+                    inst.JudgeSlot = slot;
+                    inst.WillMiss = slot == 3;
+                    inst.LegitGreat = slot == 1;
+                    inst.LegitOffsetMs = RandomJudgementOffsetMs(slot);
+                    inst.LegitOffsetIsLate = inst.LegitOffsetMs < 0.0f;
+                    if (inst.LegitGreat)
+                        legitGreatCount++;
+                }
             }
 
             // A note that crosses its lane plane with the lane locked out (or
@@ -542,15 +781,21 @@ void MainLoop() {
                 }
                 inst.WasPressed = true;
                 if (IsSlider(inst)) {
+                    // The hold ends when the client's own tail edge reaches the
+                    // plane (CanRelease) and at no other time.
                     heldLanes[lane.Lane] = true;
                 }
                 else {
-                    releaseAt[lane.Lane] = now + (unsigned long long)(PreciseTiming() ? LegitReleaseDelay() : RandomDelay());
+                    // Exact timing keeps the tap hold fixed instead of jittering it.
+                    const unsigned long long holdMs = config.ExactTiming
+                        ? (unsigned long long)InternalConfig::tapReleaseMs
+                        : (unsigned long long)(PreciseTiming() ? LegitReleaseDelay() : RandomDelay());
+                    // A tap inside a lane that is still holding must not arm a
+                    // keyup: that keyup ends the hold.
+                    releaseAt[lane.Lane] = TapReleaseDeadline(heldLanes[lane.Lane], now, holdMs);
                 }
             }
-            else if (CanRelease(inst, lane, now)) {
-                if (config.ForceGreats)
-                    tailReleaseCount++;
+            else if (CanRelease(inst, lane)) {
                 heldLanes[lane.Lane] = false;
                 RbxInput::Release(keys[lane.Lane]);
                 releaseAt[lane.Lane] = now + InternalConfig::sliderReleaseMs;
@@ -648,11 +893,6 @@ extern "C" {
     // is aimed inside the Great window.
     __declspec(dllexport) unsigned long long GetForceGreats() {
         return forceGreatCount;
-    }
-
-    // Diagnostics: held-note releases timed into the Great tail band.
-    __declspec(dllexport) unsigned long long GetTailReleases() {
-        return tailReleaseCount;
     }
 
     // Diagnostics: presses fired before vs after the lane plane. Both must be

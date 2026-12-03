@@ -12,6 +12,7 @@ struct UiConfig {
     bool LegitMode;
     int Greats;
     bool ForceGreats;
+    bool ExactTiming;
 };
 
 struct AppState {
@@ -21,6 +22,10 @@ struct AppState {
     bool LegitMode = false;
     int Greats = 10;
     bool ForceGreats = false;
+
+    // No judgement rolls: every note is pressed on its plane and every held tail
+    // is let go of where its tail edge reaches the plane. Overrides the mix.
+    bool ExactTiming = false;
 
     // Judgement mix: relative weights, normalised by their sum. 100/0/0/0 is the
     // old "press on the plane" behaviour, 0/100/0/0 is the old Great-only mode.

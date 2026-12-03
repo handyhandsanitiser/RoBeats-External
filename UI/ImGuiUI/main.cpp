@@ -107,7 +107,6 @@ struct Backend {
     unsigned long long (*GetPresses)() = nullptr;
     unsigned long long (*GetSkipped)() = nullptr;
     unsigned long long (*GetForceGreats)() = nullptr;
-    unsigned long long (*GetTailReleases)() = nullptr;
     unsigned long long (*GetEarlyPresses)() = nullptr;
     unsigned long long (*GetLatePresses)() = nullptr;
     unsigned long long (*GetWatched)() = nullptr;
@@ -160,7 +159,6 @@ static void LoadBackend() {
     g_backend.GetPresses = counter("GetPresses");
     g_backend.GetSkipped = counter("GetSkipped");
     g_backend.GetForceGreats = counter("GetForceGreats");
-    g_backend.GetTailReleases = counter("GetTailReleases");
     g_backend.GetEarlyPresses = counter("GetEarlyPresses");
     g_backend.GetLatePresses = counter("GetLatePresses");
     g_backend.GetWatched = counter("GetWatched");
@@ -467,8 +465,6 @@ static void DrawStatsTab() {
         StatRow("Late presses", g_backend.GetLatePresses());
     if (g_backend.GetForceGreats)
         StatRow("Great-only presses", g_backend.GetForceGreats());
-    if (g_backend.GetTailReleases)
-        StatRow("Tail releases", g_backend.GetTailReleases());
     if (g_backend.GetPerfectCount)
         StatRow("Perfect notes", g_backend.GetPerfectCount());
     if (g_backend.GetGreatCount)
@@ -514,7 +510,7 @@ static void DrawOffsetsTab() {
     ImGui::EndDisabled();
 
     if (g_refreshing) {
-        ImGui::TextDisabled("Checking offsets.imtheo.lol...");
+        ImGui::TextDisabled("Checking getvexor.fyi...");
     }
     else if (g_refreshed) {
         const int applied = g_refreshApplied;
@@ -536,7 +532,7 @@ static void DrawOffsetsTab() {
 }
 
 // ------------------------------------------------------------- overlays -----
-static const char* kChannelDocs = "https://offsets.imtheo.lol/docs/live-channel";
+static const char* kChannelDocs = "https://getvexor.fyi/auto-update";
 
 // Full-window state, painted straight into the foreground draw list. A second
 // ImGui window was tried first and stayed behind the focused main window, so
@@ -578,7 +574,7 @@ static void DrawLoadingOverlay() {
             std::lock_guard<std::mutex> lock(g_offsetsLineMutex);
             line = g_offsetsLine;
         }
-        y += centerText(line.empty() ? "Checking offsets.imtheo.lol for your Roblox build" : line.c_str(),
+        y += centerText(line.empty() ? "Checking getvexor.fyi for your Roblox build" : line.c_str(),
                         IM_COL32(133, 133, 140, 255), y) + 8.0f;
         centerText("This runs once per Roblox update.", IM_COL32(115, 115, 120, 255), y);
         return;
@@ -598,7 +594,7 @@ static void DrawLoadingOverlay() {
         }
     }
 
-    const char* label = "offsets.imtheo.lol/docs/live-channel";
+    const char* label = "getvexor.fyi/auto-update";
     const ImVec2 extent = ImGui::CalcTextSize(label);
     const ImVec2 linkMin(centerX - extent.x * 0.5f, y);
     const ImVec2 linkMax(linkMin.x + extent.x, linkMin.y + extent.y);
@@ -751,8 +747,17 @@ static void DrawUi() {
         }
 
         if (ImGui::BeginTabItem("Timing")) {
+            // Exact timing turns the judgement mix off: every note is pressed on
+            // its plane at 0 ms with no jitter, so nothing is rolled.
+            if (ImGui::Checkbox("Exact timing (nothing random)", &g_state.ExactTiming))
+                changed = true;
+            ImGui::TextDisabled("Presses every note on its plane and lets every tail go at the tail plane.");
+            ImGui::TextDisabled("Overrides the mix below, so every run scores the same way.");
+            ImGui::Separator();
+
             // Four weights instead of one "Greats" slider: every note is rolled
             // against them, so the run's judgement split is chosen here.
+            ImGui::BeginDisabled(g_state.ExactTiming);
             bool mixChanged = false;
             mixChanged |= ImGui::SliderInt("Perfect", &g_state.MixPerfect, 0, 100, "%d",
                                            ImGuiSliderFlags_AlwaysClamp);
@@ -762,6 +767,7 @@ static void DrawUi() {
                                            ImGuiSliderFlags_AlwaysClamp);
             mixChanged |= ImGui::SliderInt("Miss", &g_state.MixMiss, 0, 100, "%d",
                                            ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
 
             if (mixChanged) {
                 changed = true;
@@ -770,7 +776,11 @@ static void DrawUi() {
 
             // Weights are relative, so show what they actually add up to.
             const int total = g_state.MixPerfect + g_state.MixGreat + g_state.MixOkay + g_state.MixMiss;
-            if (total > 0) {
+            if (g_state.ExactTiming) {
+                ImGui::Separator();
+                ImGui::Text("Exact timing: mix ignored, every note pressed on its plane.");
+            }
+            else if (total > 0) {
                 auto share = [total](int weight) { return (weight * 100 + total / 2) / total; };
                 ImGui::Separator();
                 ImGui::Text("Perfect %d%%", share(g_state.MixPerfect));

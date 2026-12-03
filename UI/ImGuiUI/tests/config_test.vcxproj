@@ -31,7 +31,12 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="config_test.cpp" />
+    <ClCompile Include="hold_test.cpp" />
     <ClCompile Include="..\AppState.cpp" />
+    <ClCompile Include="..\..\..\RoBeats\RoBeats\RoBeats.cpp" />
+    <ClCompile Include="..\..\..\RoBeats\RoBeats\RbxInput.cpp" />
+    <ClCompile Include="..\..\..\RoBeats\RoBeats\Instance.cpp" />
+    <ClCompile Include="..\..\..\RoBeats\RoBeats\Memory.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

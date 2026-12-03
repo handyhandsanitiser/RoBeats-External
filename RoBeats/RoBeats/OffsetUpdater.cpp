@@ -31,7 +31,9 @@
 namespace Offsets {
 namespace {
 
-constexpr wchar_t kHost[] = L"offsets.imtheo.lol";
+// Endpoints are served from the host root: /roblox/version, /<build>/offsets.json.
+// https://getvexor.fyi/auto-update is the human-readable page for the same data.
+constexpr wchar_t kHost[] = L"getvexor.fyi";
 constexpr DWORD kConnectTimeout = 3000;
 constexpr DWORD kSendTimeout = 3000;
 constexpr DWORD kReceiveTimeout = 6000;
@@ -312,7 +314,7 @@ bool WriteFileText(const std::wstring& path, const std::string& text) {
 
 // ------------------------------------------------------------- JSON parser ---
 //
-// Deliberately small: theo's file is objects, arrays, strings and integers. It
+// Deliberately small: the dump is objects, arrays, strings and integers. It
 // still rejects malformed input instead of walking off the end of the buffer,
 // because a truncated download must never be applied as offsets.
 

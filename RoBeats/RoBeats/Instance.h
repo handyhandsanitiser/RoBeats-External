@@ -102,9 +102,6 @@ struct Adornment : Instance {
     // that turns a target time offset into a distance along the lane.
     bool LegitDecided = false, LegitGreat = false, LegitOffsetIsLate = false;
     float LegitOffsetMs = 0.0f; // signed: + early, - late
-    // Held notes: one release decision per note, timed against the tail edge on
-    // the doubled tail window. Negative = release after the tail plane.
-    float TailOffsetMs = 0.0f;
     float Vx = 0.0f;           // signed lane units per millisecond, 0 = unmeasured
     unsigned long long LastMoveTick = 0;
     unsigned long long FirstMoveTick = 0;
@@ -149,7 +146,6 @@ struct Adornment : Instance {
             LegitGreat = false;
             LegitOffsetIsLate = false;
             LegitOffsetMs = 0.0f;
-            TailOffsetMs = 0.0f;
             Vx = 0.0f;
             LastMoveTick = 0;
             FirstMoveTick = 0;

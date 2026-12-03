@@ -2,15 +2,15 @@
 
 // Roblox offset refresh.
 //
-// theo's dumper publishes a JSON table per Roblox build at
-//   https://offsets.imtheo.lol/<version>/offsets.json
+// The offset service publishes a JSON table per Roblox build at
+//   https://getvexor.fyi/<version>/offsets.json
 // where <version> is the "version-xxxxxxxxxxxxxxxx" folder the client runs from.
 //
 // Sync() compares that build against the copy cached next to RoBeats.dll and
 // downloads only when they differ (or when asked), then writes every field it
-// publishes straight into the Offsets table. Fields theo reports as 0 are left
-// alone: 0 there means "not derived", and the pinned value in Offsets.h is the
-// better answer.
+// publishes straight into the Offsets table. Fields the dump reports as 0 are
+// left alone: 0 there means "not derived", and the pinned value in Offsets.h is
+// the better answer.
 //
 // No third-party dependencies: WinHTTP ships with Windows and the JSON is read
 // by the small parser in OffsetUpdater.cpp.
@@ -26,8 +26,8 @@ struct SyncResult {
     std::string source;   // "download", "cache", "pinned"
     std::string detail;   // last error / note; empty when nothing went wrong
     int applied = 0;      // entries written by the last ApplyJson
-    int published = 0;    // entries theo can supply
-    int pinned = 0;       // entries that stay local (not in theo's dump)
+    int published = 0;    // entries the service can supply
+    int pinned = 0;       // entries that stay local (not in the dump)
     bool fresh = false;   // the table matches the Roblox build found locally
 };
 
@@ -51,11 +51,11 @@ void SetTargetPid(unsigned long pid);
 // client. Empty string restores real detection.
 void SetVersionOverride(const std::string& version);
 
-// Parses a theo offsets.json body and applies every field it publishes.
+// Parses an offsets.json body and applies every field it publishes.
 // Returns the number of table entries written.
 int ApplyJson(const std::string& body, std::string* version = nullptr);
 
-// "Roblox Version" from a theo offsets.json body, empty when absent.
+// "Roblox Version" from an offsets.json body, empty when absent.
 std::string JsonVersion(const std::string& body);
 
 // Makes the in-memory table match the local client. One small request when the
