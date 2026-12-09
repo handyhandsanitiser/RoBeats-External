@@ -4,9 +4,7 @@ An updated, undetected fork of [Vi4er's RoBeats External Autoplayer](https://git
 
 ## Demo
 
-https://github.com/user-attachments/assets/7345dfec-4548-4e1b-9937-7b99aa809d4d
-
-Press play on the clip.
+https://github.com/user-attachments/assets/9f46e3b0-e0e1-44d8-b819-53d0f70fe770
 
 ## Use
 
